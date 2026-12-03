@@ -3759,6 +3759,7 @@ var init_wrapper = __esm({
 var bridge_exports = {};
 __export(bridge_exports, {
   Bridge: () => Bridge,
+  LATEST_PLUGIN_VERSION: () => LATEST_PLUGIN_VERSION,
   MIN_PLUGIN_VERSION: () => MIN_PLUGIN_VERSION,
   askNative: () => askNative,
   isDesktopEditor: () => isDesktopEditor,
@@ -3850,12 +3851,13 @@ async function showDialog(message) {
   }
   return null;
 }
-var log, MIN_PLUGIN_VERSION, CONFIG_DIR, DeviceStore, LISTEN_RETRY_MS, RECONNECT_WINDOW_MS, Bridge;
+var log, MIN_PLUGIN_VERSION, LATEST_PLUGIN_VERSION, CONFIG_DIR, DeviceStore, LISTEN_RETRY_MS, RECONNECT_WINDOW_MS, Bridge;
 var init_bridge = __esm({
   "src/bridge.mjs"() {
     init_wrapper();
     log = (...args) => console.error("[claude-bridge]", ...args);
     MIN_PLUGIN_VERSION = "0.2.0";
+    LATEST_PLUGIN_VERSION = "0.5.0";
     CONFIG_DIR = join(homedir(), ".config", "onlyoffice-claude-bridge");
     DeviceStore = class _DeviceStore {
       constructor() {
@@ -4181,7 +4183,14 @@ Allow Claude to read and edit documents opened with this plugin in this browser?
           port: this.port,
           listening: !this.listenError,
           portHolder: this.listenError ? h ? { pid: h.pid || null, bridge: !!h.bridge, version: h.version || null } : {} : null,
-          documents: [...this.clients.values()].map((c) => ({ id: c.id, title: c.title, editor: c.editor }))
+          documents: [...this.clients.values()].map((c) => ({
+            id: c.id,
+            title: c.title,
+            editor: c.editor,
+            pluginVersion: c.pluginVersion || null
+          })),
+          latestPluginVersion: LATEST_PLUGIN_VERSION,
+          pairingRequests: this.listPairingRequests()
         };
       }
       async listDocuments() {
@@ -30336,10 +30345,17 @@ function readJson(req) {
     req.on("error", reject);
   });
 }
-function startHttpServer({ port: port2, token, version: version2, makeServer: makeServer2, getStatus }) {
+function startHttpServer({ port: port2, token, version: version2, makeServer: makeServer2, getStatus, decidePairing }) {
   const host = "127.0.0.1";
   const allowedHosts = /* @__PURE__ */ new Set([`127.0.0.1:${port2}`, `localhost:${port2}`]);
   const sessions = /* @__PURE__ */ new Map();
+  const lastSeen = /* @__PURE__ */ new Map();
+  const activeSessions = () => {
+    const since = Date.now() - ACTIVE_WINDOW_MS;
+    let n = 0;
+    for (const t of lastSeen.values()) if (t >= since) n++;
+    return n;
+  };
   const server = createServer2(async (req, res) => {
     try {
       const path = (req.url || "").split("?")[0];
@@ -30350,14 +30366,32 @@ function startHttpServer({ port: port2, token, version: version2, makeServer: ma
       if (path === "/health" && req.method === "GET") {
         return sendJson(res, 200, { name: SERVER_NAME, version: version2, sessions: sessions.size });
       }
-      if (path !== "/mcp" && path !== "/status") return sendJson(res, 404, { error: "Not found" });
+      if (path !== "/mcp" && path !== "/status" && path !== "/pairing") return sendJson(res, 404, { error: "Not found" });
       const auth2 = String(req.headers.authorization || "");
       if (!auth2.startsWith("Bearer ") || !sameSecret(auth2.slice(7), token)) {
         return rpcError(res, 401, "Missing or wrong bearer token");
       }
       if (path === "/status") {
         if (req.method !== "GET") return sendJson(res, 405, { error: "Method not allowed" });
-        return sendJson(res, 200, { name: SERVER_NAME, version: version2, pid: process.pid, sessions: sessions.size, ...getStatus ? getStatus() : {} });
+        return sendJson(res, 200, {
+          name: SERVER_NAME,
+          version: version2,
+          pid: process.pid,
+          sessions: sessions.size,
+          activeSessions: activeSessions(),
+          activeWindowMinutes: ACTIVE_WINDOW_MS / 6e4,
+          ...getStatus ? getStatus() : {}
+        });
+      }
+      if (path === "/pairing") {
+        if (req.method !== "POST") return sendJson(res, 405, { error: "Method not allowed" });
+        const { id, allow } = await readJson(req) || {};
+        if (!Number.isInteger(id) || typeof allow !== "boolean") {
+          return sendJson(res, 400, { error: 'Expected {"id": <integer>, "allow": <boolean>}' });
+        }
+        if (!decidePairing || !decidePairing(id, allow)) return sendJson(res, 404, { error: `No pending request #${id}` });
+        log2(`pairing request #${id} ${allow ? "approved" : "denied"} from the menu bar app`);
+        return sendJson(res, 200, { ok: true });
       }
       const sessionId = req.headers["mcp-session-id"];
       const body = req.method === "POST" ? await readJson(req) : void 0;
@@ -30371,13 +30405,17 @@ function startHttpServer({ port: port2, token, version: version2, makeServer: ma
           sessionIdGenerator: () => randomUUID2(),
           onsessioninitialized: (id) => {
             sessions.set(id, transport);
+            lastSeen.set(id, Date.now());
             log2(`MCP session opened (${sessions.size} open)`);
           }
         });
         transport.onclose = () => {
+          lastSeen.delete(transport.sessionId);
           if (transport.sessionId && sessions.delete(transport.sessionId)) log2(`MCP session closed (${sessions.size} open)`);
         };
         await makeServer2().connect(transport);
+      } else {
+        lastSeen.set(String(sessionId), Date.now());
       }
       await transport.handleRequest(req, res, body);
     } catch (err) {
@@ -30501,7 +30539,7 @@ async function runProxy({ port: port2, token }) {
   await local.start();
   log2(`relaying this session to the shared server on port ${port2}`);
 }
-var log2, MAX_BODY, SERVER_NAME;
+var log2, MAX_BODY, SERVER_NAME, ACTIVE_WINDOW_MS;
 var init_http = __esm({
   "src/http.mjs"() {
     init_streamableHttp();
@@ -30511,6 +30549,7 @@ var init_http = __esm({
     log2 = (...args) => console.error("[claude-bridge]", ...args);
     MAX_BODY = 8 * 1024 * 1024;
     SERVER_NAME = "onlyoffice-claude-bridge";
+    ACTIVE_WINDOW_MS = 30 * 60 * 1e3;
   }
 });
 
@@ -48464,7 +48503,8 @@ if (httpMode) {
     token,
     version: VERSION,
     makeServer: () => makeServer(mods, bridge),
-    getStatus: () => bridge.status()
+    getStatus: () => bridge.status(),
+    decidePairing: (id, allow) => bridge.decidePairing(id, allow)
   });
   console.error(`[claude-bridge] shared server ${VERSION} ready`);
 } else if (process.env.CLAUDE_BRIDGE_STANDALONE !== "1" && await sharedServerUp(mcpPort)) {

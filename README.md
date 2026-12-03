@@ -33,7 +33,13 @@ Each new Claude Code session then starts the server, which listens on `ws://127.
 
 To let every Claude session use the connected documents at the same time, run one shared server (`dist/server.mjs --http`). On macOS, two ways:
 
-- **Menu bar app**, started and stopped by hand. It bundles the server, shows the connected documents, the Claude sessions and whether the plugin port is free, and opens the log. Launching the app starts the server, quitting it stops it; **Open at Login** is optional. Build it with the Xcode command line tools (no Xcode project):
+- **Menu bar app**, started and stopped by hand. It bundles the server and shows its state: connected documents, Claude sessions active in the last 30 minutes, and warnings (plugin port taken, editor plugin out of date, Claude Code still starting a server per session). Launching the app starts the server, quitting it stops it; **Open at Login** is optional. From the menu you can also:
+
+  - approve or deny a browser's connection request (a notification tells you when one arrives);
+  - connect Claude Code over HTTP (**Claude Code → Connect over HTTP…** rewrites `~/.claude.json` and keeps a backup next to it), copy the setup command, open the config folder;
+  - restart or stop the server and open the log (**Server** submenu).
+
+  Build it with the Xcode command line tools (no Xcode project):
 
   ```bash
   macos-app/build.sh install    # builds and copies "Claude-Bridge-for-OnlyOffice.app" to ~/Applications
@@ -50,7 +56,9 @@ To let every Claude session use the connected documents at the same time, run on
 The shared server:
 
 - owns the WebSocket on port 47615, so documents stay connected whichever Claude sessions are open;
-- serves MCP over Streamable HTTP on `http://127.0.0.1:47616/mcp` (`CLAUDE_BRIDGE_MCP_PORT`). It only answers to `127.0.0.1` / `localhost` host names, refuses browser requests (any `Origin` header), and requires the bearer token stored in `~/.config/onlyoffice-claude-bridge/mcp-token`.
+- serves MCP over Streamable HTTP on `http://127.0.0.1:47616/mcp` (`CLAUDE_BRIDGE_MCP_PORT`). It only answers to `127.0.0.1` / `localhost` host names, refuses browser requests (any `Origin` header), and requires the bearer token stored in `~/.config/onlyoffice-claude-bridge/mcp-token`;
+- answers browser connection requests on `POST /pairing` with `{"id": <request id>, "allow": true|false}` (same bearer token), used by the menu bar app;
+- reports its state on `GET /status` (same bearer token): connected documents and their plugin version, pending connection requests, plugin port, and MCP sessions. `sessions` counts the sessions not closed by their client, including those of clients that exited without closing them; `activeSessions` counts those that sent a request in the last 30 minutes. Idle sessions are never dropped.
 
 ##### Connect Claude over HTTP (recommended)
 

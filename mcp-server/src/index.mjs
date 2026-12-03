@@ -127,6 +127,7 @@ if (httpMode) {
     version: VERSION,
     makeServer: () => makeServer(mods, bridge),
     getStatus: () => bridge.status(),
+    decidePairing: (id, allow) => bridge.decidePairing(id, allow),
   });
   console.error(`[claude-bridge] shared server ${VERSION} ready`);
 } else if (process.env.CLAUDE_BRIDGE_STANDALONE !== '1' && await sharedServerUp(mcpPort)) {

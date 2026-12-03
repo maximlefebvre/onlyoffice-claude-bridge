@@ -12,6 +12,10 @@ import { join } from 'node:path';
 const log = (...args) => console.error('[claude-bridge]', ...args); // stdout is reserved for MCP
 
 export const MIN_PLUGIN_VERSION = '0.2.0';
+// Version of the editor plugin published with this server (keep in step with
+// docs/sdkjs-plugins/content/claude-bridge/config.json). The menu bar app warns
+// when a connected document runs an older plugin.
+export const LATEST_PLUGIN_VERSION = '0.5.0';
 
 // ONLYOFFICE Desktop Editors load locally installed plugins from files, so the
 // WebSocket handshake carries a non-web origin ("file://" or "null") instead of
@@ -420,7 +424,11 @@ export class Bridge {
       port: this.port,
       listening: !this.listenError,
       portHolder: this.listenError ? (h ? { pid: h.pid || null, bridge: !!h.bridge, version: h.version || null } : {}) : null,
-      documents: [...this.clients.values()].map((c) => ({ id: c.id, title: c.title, editor: c.editor })),
+      documents: [...this.clients.values()].map((c) => ({
+        id: c.id, title: c.title, editor: c.editor, pluginVersion: c.pluginVersion || null,
+      })),
+      latestPluginVersion: LATEST_PLUGIN_VERSION,
+      pairingRequests: this.listPairingRequests(),
     };
   }
 

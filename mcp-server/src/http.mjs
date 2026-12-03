@@ -56,10 +56,26 @@ function readJson(req) {
 // Serves MCP on http://127.0.0.1:<port>/mcp. `makeServer()` returns a new,
 // unconnected McpServer; each MCP session gets its own, all sharing one bridge.
 // `getStatus()` feeds GET /status (bearer token required), used by the menu bar app.
-export function startHttpServer({ port, token, version, makeServer, getStatus }) {
+// `decidePairing(id, allow)` backs POST /pairing {id, allow} (same token), with which
+// the menu bar app approves or denies a browser's connection request.
+//
+// A session stays in `sessions` until its client closes it, which a client that
+// exits abruptly never does: the open count keeps growing. The status therefore
+// also reports `activeSessions`, the sessions that sent a request in the last
+// ACTIVE_WINDOW_MS. Nothing is ever expired, so an idle client keeps its session.
+const ACTIVE_WINDOW_MS = 30 * 60 * 1000;
+
+export function startHttpServer({ port, token, version, makeServer, getStatus, decidePairing }) {
   const host = '127.0.0.1';
   const allowedHosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   const sessions = new Map(); // MCP session id -> transport
+  const lastSeen = new Map(); // MCP session id -> time of its last request (ms)
+  const activeSessions = () => {
+    const since = Date.now() - ACTIVE_WINDOW_MS;
+    let n = 0;
+    for (const t of lastSeen.values()) if (t >= since) n++;
+    return n;
+  };
 
   const server = createServer(async (req, res) => {
     try {
@@ -75,7 +91,7 @@ export function startHttpServer({ port, token, version, makeServer, getStatus })
       if (path === '/health' && req.method === 'GET') {
         return sendJson(res, 200, { name: SERVER_NAME, version, sessions: sessions.size });
       }
-      if (path !== '/mcp' && path !== '/status') return sendJson(res, 404, { error: 'Not found' });
+      if (path !== '/mcp' && path !== '/status' && path !== '/pairing') return sendJson(res, 404, { error: 'Not found' });
 
       const auth = String(req.headers.authorization || '');
       if (!auth.startsWith('Bearer ') || !sameSecret(auth.slice(7), token)) {
@@ -83,7 +99,23 @@ export function startHttpServer({ port, token, version, makeServer, getStatus })
       }
       if (path === '/status') {
         if (req.method !== 'GET') return sendJson(res, 405, { error: 'Method not allowed' });
-        return sendJson(res, 200, { name: SERVER_NAME, version, pid: process.pid, sessions: sessions.size, ...(getStatus ? getStatus() : {}) });
+        return sendJson(res, 200, {
+          name: SERVER_NAME, version, pid: process.pid,
+          sessions: sessions.size,
+          activeSessions: activeSessions(),
+          activeWindowMinutes: ACTIVE_WINDOW_MS / 60000,
+          ...(getStatus ? getStatus() : {}),
+        });
+      }
+      if (path === '/pairing') {
+        if (req.method !== 'POST') return sendJson(res, 405, { error: 'Method not allowed' });
+        const { id, allow } = (await readJson(req)) || {};
+        if (!Number.isInteger(id) || typeof allow !== 'boolean') {
+          return sendJson(res, 400, { error: 'Expected {"id": <integer>, "allow": <boolean>}' });
+        }
+        if (!decidePairing || !decidePairing(id, allow)) return sendJson(res, 404, { error: `No pending request #${id}` });
+        log(`pairing request #${id} ${allow ? 'approved' : 'denied'} from the menu bar app`);
+        return sendJson(res, 200, { ok: true });
       }
 
       const sessionId = req.headers['mcp-session-id'];
@@ -97,12 +129,15 @@ export function startHttpServer({ port, token, version, makeServer, getStatus })
         }
         transport = new StreamableHTTPServerTransport({
           sessionIdGenerator: () => randomUUID(),
-          onsessioninitialized: (id) => { sessions.set(id, transport); log(`MCP session opened (${sessions.size} open)`); },
+          onsessioninitialized: (id) => { sessions.set(id, transport); lastSeen.set(id, Date.now()); log(`MCP session opened (${sessions.size} open)`); },
         });
         transport.onclose = () => {
+          lastSeen.delete(transport.sessionId);
           if (transport.sessionId && sessions.delete(transport.sessionId)) log(`MCP session closed (${sessions.size} open)`);
         };
         await makeServer().connect(transport);
+      } else {
+        lastSeen.set(String(sessionId), Date.now());
       }
       await transport.handleRequest(req, res, body);
     } catch (err) {
