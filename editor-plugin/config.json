@@ -10,7 +10,7 @@
   "minVersion": "8.1.0",
   "variations": [
     {
-      "description": "Keeps this document, spreadsheet or presentation connected to Claude (Claude app or Claude Code) through a local MCP server on your computer, while the document is open.",
+      "description": "Keeps this document, spreadsheet or presentation connected to Claude Code through a local MCP server on your computer, while the document is open.",
       "url": "index.html",
       "icons": [
         "resources/light/icon.svg",
