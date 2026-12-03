@@ -29,7 +29,7 @@ claude plugin install onlyoffice-bridge@onlyoffice-bridge
 
 Each new Claude Code session then starts the server, which listens on `ws://127.0.0.1:47615`. Only one session at a time can use the port: the others keep retrying, and their tools report which process holds it (another Claude Bridge server, with its pid). When the session holding the port ends, the next one takes it over within a few seconds and the plugin reconnects to it.
 
-#### Shared server (recommended with several Claude sessions)
+#### Shared server (recommended)
 
 To let every Claude session use the connected documents at the same time, run one shared server (`dist/server.mjs --http`). On macOS, two ways:
 
@@ -52,12 +52,25 @@ The shared server:
 - owns the WebSocket on port 47615, so documents stay connected whichever Claude sessions are open;
 - serves MCP over Streamable HTTP on `http://127.0.0.1:47616/mcp` (`CLAUDE_BRIDGE_MCP_PORT`). It only answers to `127.0.0.1` / `localhost` host names, refuses browser requests (any `Origin` header), and requires the bearer token stored in `~/.config/onlyoffice-claude-bridge/mcp-token`.
 
-Nothing else to configure: a session started with the usual stdio command finds the shared server (`/health`) and relays its MCP messages to it instead of opening the port itself. Sessions already open keep their own server until they restart. Set `CLAUDE_BRIDGE_STANDALONE=1` to opt a session out. HTTP-capable clients can also connect directly:
+##### Connect Claude over HTTP (recommended)
+
+With the shared server running, point Claude Code straight at its HTTP endpoint instead of the stdio command:
 
 ```bash
 claude mcp add --scope user --transport http onlyoffice http://127.0.0.1:47616/mcp \
   --header "Authorization: Bearer $(cat ~/.config/onlyoffice-claude-bridge/mcp-token)"
 ```
+
+Each Claude session then talks to the shared server directly: no Node process is started per session (a stdio session costs about 45–80 MB of RAM, even when it never uses the tools), and there is one hop less per call. Things to know:
+
+- The shared server must be running when a session starts (menu bar app open, ideally with **Open at Login**, or the login service). Otherwise the session has no OnlyOffice tools: start the server, then reconnect `onlyoffice` with `/mcp`.
+- If the shared server restarts while a session is open, that session may have to reconnect with `/mcp`.
+- The token in `~/.config/onlyoffice-claude-bridge/mcp-token` persists across restarts. If you replace it, run the command above again.
+- The Claude Code plugin declares its own stdio `onlyoffice` server: with the plugin enabled, each session still starts that process. To avoid it, use the HTTP entry above without the plugin.
+
+##### Stdio sessions with the shared server
+
+A session started with the usual stdio command (plugin, or the configuration under [Other MCP clients](#other-mcp-clients)) also works: it finds the shared server (`/health`) and relays its MCP messages to it instead of opening the port itself, and replays the MCP handshake if the shared server restarts. Sessions already open keep their own server until they restart. Set `CLAUDE_BRIDGE_STANDALONE=1` to opt a session out.
 
 The service points at the `dist/server.mjs` of the checkout the script was run from: run the script again after moving the checkout. Log: `~/Library/Logs/onlyoffice-claude-bridge.log`.
 
