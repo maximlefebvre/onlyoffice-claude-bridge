@@ -40377,7 +40377,26 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 var log = (...args) => console.error("[claude-bridge]", ...args);
 var MIN_PLUGIN_VERSION = "0.2.0";
-var LATEST_PLUGIN_VERSION = "0.6.0";
+function versionParts(v) {
+  return String(v || "0").split(".").map((n) => parseInt(n, 10) || 0);
+}
+function isOlderLine(version2, than) {
+  const [a, b] = [versionParts(version2), versionParts(than)];
+  return a[0] !== b[0] ? a[0] < b[0] : a[1] < b[1];
+}
+function sourceKind(origin, userAgent) {
+  if (isDesktopEditor(origin, userAgent)) return "desktop";
+  if (isFirefoxExtension(origin)) return "firefox";
+  return "web";
+}
+function sourceLabel(kind, host) {
+  const name = { desktop: "OnlyOffice Desktop", firefox: "Firefox extension", web: "Browser", manual: "Manual token" }[kind] || "Browser";
+  return host ? `${name} \xB7 ${host}` : name;
+}
+function cleanHost(h) {
+  const s = String(h || "").toLowerCase();
+  return /^[a-z0-9.-]{1,253}(:\d{1,5})?$/.test(s) ? s : null;
+}
 function isDesktopEditor(origin, userAgent) {
   if (!/AscDesktopEditor/i.test(userAgent || "")) return false;
   const o = String(origin || "null").toLowerCase();
@@ -40409,33 +40428,63 @@ var DeviceStore = class _DeviceStore {
     } catch {
       this.devices = [];
     }
+    let changed = false;
+    for (const d of this.devices) {
+      if (d.kind) continue;
+      const l = String(d.label || "");
+      d.kind = /^(file:|null)/.test(l) ? "desktop" : /^moz-extension:/.test(l) ? "firefox" : "web";
+      d.host = null;
+      d.label = sourceLabel(d.kind, null);
+      changed = true;
+    }
+    if (changed) this.#save();
   }
   static hash(token) {
     return createHash("sha256").update(String(token)).digest("hex");
   }
-  has(token) {
-    if (!token) return false;
+  static key(d) {
+    return d.hash.slice(0, 12);
+  }
+  // The entry for this token (and records its use), or null.
+  find(token, host) {
+    if (!token) return null;
     const h = _DeviceStore.hash(token);
     const d = this.devices.find((x) => x.hash === h);
-    if (d) {
-      d.lastSeen = (/* @__PURE__ */ new Date()).toISOString();
-      this.#save();
+    if (!d) return null;
+    d.lastSeen = (/* @__PURE__ */ new Date()).toISOString();
+    if (host && !d.host) {
+      d.host = host;
+      d.label = sourceLabel(d.kind, host);
     }
-    return !!d;
+    this.#save();
+    return d;
   }
-  add(label) {
+  add(kind, host) {
     const token = randomBytes(24).toString("base64url");
-    this.devices.push({ hash: _DeviceStore.hash(token), label, created: (/* @__PURE__ */ new Date()).toISOString() });
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    this.devices.push({ hash: _DeviceStore.hash(token), kind, host, label: sourceLabel(kind, host), created: now, lastSeen: now });
     this.#save();
     return token;
   }
   list() {
-    return this.devices.map(({ label, created, lastSeen }, i) => ({ id: i + 1, label, created, lastSeen }));
+    return this.devices.map((d, i) => ({
+      id: i + 1,
+      key: _DeviceStore.key(d),
+      kind: d.kind,
+      host: d.host || null,
+      label: d.label,
+      created: d.created,
+      lastSeen: d.lastSeen || null
+    }));
   }
   remove(id) {
     const [d] = this.devices.splice(id - 1, 1);
     this.#save();
     return d || null;
+  }
+  removeByKey(key) {
+    const i = this.devices.findIndex((d) => _DeviceStore.key(d) === key);
+    return i < 0 ? null : this.remove(i + 1);
   }
   #save() {
     mkdirSync(CONFIG_DIR, { recursive: true, mode: 448 });
@@ -40639,8 +40688,10 @@ var Bridge = class {
           ws.close(4001, "expected hello");
           return;
         }
-        const client = this.#makeClient(ws, origin, msg.info || {});
-        if (this.#sameToken(msg.token) || this.devices.has(msg.token)) {
+        const client = this.#makeClient(ws, origin, req.headers["user-agent"], msg.info || {});
+        const device = this.#sameToken(msg.token) ? null : this.devices.find(msg.token, client.host);
+        if (device || this.#sameToken(msg.token)) {
+          client.deviceHash = device ? device.hash : "manual";
           this.#accept(client);
         } else {
           this.#requestPairing(client);
@@ -40671,11 +40722,14 @@ var Bridge = class {
       }
     });
   }
-  #makeClient(ws, origin, info) {
+  #makeClient(ws, origin, userAgent, info) {
     return {
       id: null,
       ws,
       origin,
+      kind: sourceKind(origin, userAgent),
+      host: cleanHost(info.editorHost),
+      deviceHash: null,
       editor: info.editorType || null,
       title: info.documentTitle || null,
       documentId: info.documentId || null,
@@ -40759,7 +40813,8 @@ Allow Claude to read and edit documents opened with this plugin in this browser?
       }
       return;
     }
-    const token = this.devices.add(`${client.origin} \u2014 first used with \u201C${client.title}\u201D`);
+    const token = this.devices.add(client.kind, client.host);
+    client.deviceHash = this.devices.devices[this.devices.devices.length - 1].hash;
     log(`pairing request #${id} approved`);
     this.#accept(client, token);
   }
@@ -40776,8 +40831,25 @@ Allow Claude to read and edit documents opened with this plugin in this browser?
       id,
       title: p.client.title,
       editor: p.client.editor,
-      origin: p.client.origin
+      origin: p.client.origin,
+      source: sourceLabel(p.client.kind, p.client.host)
     }));
+  }
+  // Revokes an authorization (by key, see DeviceStore) and closes its open
+  // connections: their plugins reconnect and have to be approved again.
+  revokeDevice(key) {
+    const d = this.devices.removeByKey(key);
+    if (!d) return false;
+    for (const c of this.clients.values()) {
+      if (c.deviceHash === d.hash) {
+        try {
+          c.ws.close(4004, "revoked");
+        } catch {
+        }
+      }
+    }
+    log(`authorization revoked: ${d.label}`);
+    return true;
   }
   // Snapshot for the menu bar app: no waiting, never throws.
   status() {
@@ -40790,10 +40862,13 @@ Allow Claude to read and edit documents opened with this plugin in this browser?
         id: c.id,
         title: c.title,
         editor: c.editor,
-        pluginVersion: c.pluginVersion || null
+        pluginVersion: c.pluginVersion || null,
+        pluginOutdated: isOlderLine(c.pluginVersion, this.version),
+        source: sourceLabel(c.kind, c.host)
       })),
-      latestPluginVersion: LATEST_PLUGIN_VERSION,
-      pairingRequests: this.listPairingRequests()
+      latestPluginVersion: this.version,
+      pairingRequests: this.listPairingRequests(),
+      authorized: this.devices.list().map(({ key, kind, host, label, created, lastSeen }) => ({ key, kind, host, label, created, lastSeen }))
     };
   }
   async listDocuments() {
@@ -43062,7 +43137,7 @@ function readJson(req) {
   });
 }
 var ACTIVE_WINDOW_MS = 30 * 60 * 1e3;
-function startHttpServer({ port: port2, token, version: version2, makeServer: makeServer2, getStatus, decidePairing }) {
+function startHttpServer({ port: port2, token, version: version2, makeServer: makeServer2, getStatus, decidePairing, revokeDevice }) {
   const host = "127.0.0.1";
   const allowedHosts = /* @__PURE__ */ new Set([`127.0.0.1:${port2}`, `localhost:${port2}`]);
   const sessions = /* @__PURE__ */ new Map();
@@ -43083,7 +43158,7 @@ function startHttpServer({ port: port2, token, version: version2, makeServer: ma
       if (path === "/health" && req.method === "GET") {
         return sendJson(res, 200, { name: SERVER_NAME, version: version2, sessions: sessions.size });
       }
-      if (path !== "/mcp" && path !== "/status" && path !== "/pairing") return sendJson(res, 404, { error: "Not found" });
+      if (path !== "/mcp" && path !== "/status" && path !== "/pairing" && path !== "/devices/revoke") return sendJson(res, 404, { error: "Not found" });
       const auth = String(req.headers.authorization || "");
       if (!auth.startsWith("Bearer ") || !sameSecret(auth.slice(7), token)) {
         return rpcError(res, 401, "Missing or wrong bearer token");
@@ -43108,6 +43183,13 @@ function startHttpServer({ port: port2, token, version: version2, makeServer: ma
         }
         if (!decidePairing || !decidePairing(id, allow)) return sendJson(res, 404, { error: `No pending request #${id}` });
         log2(`pairing request #${id} ${allow ? "approved" : "denied"} from the menu bar app`);
+        return sendJson(res, 200, { ok: true });
+      }
+      if (path === "/devices/revoke") {
+        if (req.method !== "POST") return sendJson(res, 405, { error: "Method not allowed" });
+        const { key } = await readJson(req) || {};
+        if (typeof key !== "string" || !key) return sendJson(res, 400, { error: 'Expected {"key": <string>}' });
+        if (!revokeDevice || !revokeDevice(key)) return sendJson(res, 404, { error: "No such authorization" });
         return sendJson(res, 200, { ok: true });
       }
       const sessionId = req.headers["mcp-session-id"];
@@ -43278,7 +43360,7 @@ var commonTools = [
   {
     name: "manage_paired_browsers",
     title: "List or revoke paired browsers",
-    description: "List the browsers allowed to connect (each approval pairs one browser profile), or revoke one so it must be approved again.",
+    description: "List the editors allowed to connect (OnlyOffice Desktop, the Firefox extension; each approval authorizes one), or revoke one: its documents disconnect and it must be approved again.",
     schema: {
       revoke: external_exports.number().int().optional().describe("Id of the pairing to revoke.")
     },
@@ -43286,8 +43368,8 @@ var commonTools = [
     destructive: true,
     run: (b, _c, a) => {
       if (a.revoke !== void 0) {
-        const removed = b.devices.remove(a.revoke);
-        if (!removed) throw new Error(`No pairing #${a.revoke}`);
+        const d = b.devices.list().find((x) => x.id === a.revoke);
+        if (!d || !b.revokeDevice(d.key)) throw new Error(`No pairing #${a.revoke}`);
         return { revoked: a.revoke };
       }
       return b.devices.list();
@@ -44924,7 +45006,7 @@ var slideTools = [
 ];
 
 // src/index.mjs
-var VERSION = "0.7.0";
+var VERSION = "0.8.0";
 var port = parseInt(process.env.CLAUDE_BRIDGE_PORT || "47615", 10);
 var mcpPort = parseInt(process.env.CLAUDE_BRIDGE_MCP_PORT || "47616", 10);
 var allowedOrigins = (process.env.CLAUDE_BRIDGE_ALLOWED_ORIGINS || "").split(",").map((s) => s.trim()).filter(Boolean);
@@ -45004,6 +45086,7 @@ await startHttpServer({
   version: VERSION,
   makeServer: () => makeServer(bridge),
   getStatus: () => bridge.status(),
-  decidePairing: (id, allow) => bridge.decidePairing(id, allow)
+  decidePairing: (id, allow) => bridge.decidePairing(id, allow),
+  revokeDevice: (key) => bridge.revokeDevice(key)
 });
 console.error(`[claude-bridge] server ${VERSION} ready`);

@@ -1,6 +1,7 @@
 // Content script: in the OnlyOffice editor frame (the iframe the Docs API names
 // "frameEditor"), offers the Claude Bridge plugin to the editor without the
-// Plugin Manager or a plugin store.
+// Plugin Manager or a plugin store. background.js registers it only on the
+// sites the user allowed (it is not declared in the manifest).
 //
 // How: when the editor starts, sdkjs (Api.checkInstalledPlugins) loads every
 // plugin config listed in window.Asc.extensionPlugins, the hook ONLYOFFICE
@@ -36,6 +37,27 @@
       list.push(cloneInto(config, window));
     }
   };
+
+  // The site the editor is embedded in (kdrive.infomaniak.com…), for the
+  // menu bar app: the plugin's own pages are extension pages and cannot tell.
+  let host = location.host;
+  try { if (document.referrer) host = new URL(document.referrer).host; } catch (e) { /* keep location.host */ }
+  browser.runtime.sendMessage({ type: 'editorHost', host }).catch(() => {});
+
+  // The editor drops at start-up every plugin listed in localStorage
+  // "asc_plugins_removed" (Api.checkInstalledPlugins), which the Plugin Manager
+  // fills when a plugin is removed: removing an old store copy of Claude Bridge
+  // there would hide the extension's copy too. Allowing the extension on this
+  // site is the user's choice to run it, so take its guid off that list.
+  try {
+    const removed = JSON.parse(window.localStorage.getItem('asc_plugins_removed') || 'null');
+    if (removed && removed[config.guid]) {
+      delete removed[config.guid];
+      window.localStorage.setItem('asc_plugins_removed', JSON.stringify(removed));
+      browser.runtime.sendMessage({ type: 'log', page: 'content', level: 'warn',
+        text: 'Claude Bridge was marked as removed in this editor (Plugin Manager): mark cleared' }).catch(() => {});
+    }
+  } catch (e) { /* no localStorage: nothing to clear */ }
 
   offer();
   report('offered', `plugin ${config.version} bundled in the extension`);

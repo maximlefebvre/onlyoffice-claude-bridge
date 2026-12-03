@@ -1,8 +1,8 @@
 {
   "manifest_version": 2,
   "name": "Claude Bridge for OnlyOffice",
-  "version": "0.4.0",
-  "description": "Runs the Claude Bridge plugin in OnlyOffice editors (kDrive, Nextcloud, OnlyOffice Docs…) without the Plugin Manager, so Claude can edit the open document. The plugin is bundled in the extension.",
+  "version": "0.8.0",
+  "description": "Runs the Claude Bridge plugin in OnlyOffice editors (kDrive, Nextcloud, OnlyOffice Docs…) without the Plugin Manager, so Claude can edit the open document. The plugin is bundled in the extension, and only runs on the sites you allow.",
   "homepage_url": "https://maximlefebvre.github.io/onlyoffice-claude-bridge/",
   "icons": {
     "80": "icons/icon.png"
@@ -25,25 +25,15 @@
     "default_title": "Claude Bridge: no OnlyOffice editor in this tab",
     "default_popup": "popup.html"
   },
-  "content_scripts": [
-    {
-      "matches": [
-        "<all_urls>"
-      ],
-      "all_frames": true,
-      "match_about_blank": true,
-      "run_at": "document_start",
-      "js": [
-        "plugin-config.js",
-        "content.js"
-      ]
-    }
-  ],
   "web_accessible_resources": [
     "plugin/*"
   ],
   "permissions": [
-    "ws://127.0.0.1/*"
+    "ws://127.0.0.1/*",
+    "webNavigation"
   ],
-  "content_security_policy": "script-src 'self' 'unsafe-eval'; object-src 'self'"
+  "content_security_policy": "script-src 'self' 'unsafe-eval'; object-src 'self'",
+  "optional_permissions": [
+    "*://*/*"
+  ]
 }

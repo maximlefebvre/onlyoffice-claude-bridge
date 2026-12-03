@@ -24,9 +24,14 @@ private let setupCommand = """
     """
 
 struct ServerStatus: Decodable {
-    struct Document: Decodable { let id: Int?; let title: String; let editor: String; let pluginVersion: String? }
+    struct Document: Decodable {
+        let id: Int?; let title: String; let editor: String; let pluginVersion: String?
+        let pluginOutdated: Bool?; let source: String?
+    }
     struct Holder: Decodable { let pid: Int?; let bridge: Bool?; let version: String? }
-    struct PairingRequest: Decodable { let id: Int; let title: String?; let editor: String?; let origin: String? }
+    struct PairingRequest: Decodable { let id: Int; let title: String?; let editor: String?; let origin: String?; let source: String? }
+    // An editor allowed to connect (one approval each): OnlyOffice Desktop, the Firefox extension…
+    struct Authorization: Decodable { let key: String; let kind: String?; let host: String?; let label: String; let created: String?; let lastSeen: String? }
     let version: String
     let pid: Int32
     let sessions: Int
@@ -38,6 +43,7 @@ struct ServerStatus: Decodable {
     let documents: [Document]?
     let latestPluginVersion: String?
     let pairingRequests: [PairingRequest]?
+    let authorized: [Authorization]?
 }
 
 // How Claude Code (~/.claude.json) reaches Claude Bridge.
@@ -48,15 +54,22 @@ enum ClaudeSetup {
     case unknown   // ~/.claude.json missing or unreadable
 }
 
-// True when `a` is an older dotted version than `b` ("0.4.2" < "0.5.0").
-private func isOlder(_ a: String, than b: String) -> Bool {
-    let pa = a.split(separator: ".").map { Int($0) ?? 0 }
-    let pb = b.split(separator: ".").map { Int($0) ?? 0 }
-    for i in 0..<max(pa.count, pb.count) {
-        let x = i < pa.count ? pa[i] : 0, y = i < pb.count ? pb[i] : 0
-        if x != y { return x < y }
+// "Approved 3 Dec · used 5 min ago", from the server's ISO 8601 dates.
+private func authorizationDates(_ a: ServerStatus.Authorization) -> String {
+    let iso = ISO8601DateFormatter()
+    iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    var parts: [String] = []
+    if let c = a.created.flatMap(iso.date(from:)) {
+        parts.append("Approved " + c.formatted(.dateTime.day().month(.abbreviated)))
     }
-    return false
+    if let u = a.lastSeen.flatMap(iso.date(from:)) {
+        let rel = RelativeDateTimeFormatter()
+        rel.unitsStyle = .full
+        parts.append(Date().timeIntervalSince(u) < 60 ? "used just now" : "used " + rel.localizedString(for: u, relativeTo: Date()))
+    } else {
+        parts.append("not used since")
+    }
+    return parts.joined(separator: " · ")
 }
 
 @MainActor
@@ -244,7 +257,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private func notifyNewPairings() {
         let requests = status?.pairingRequests ?? []
         for r in requests where !notifiedPairings.contains(r.id) {
-            notify("Approve a browser for Claude Bridge?", "“\(r.title ?? "Untitled")” wants to connect. Open the Claude Bridge menu to approve or deny it.")
+            let from = r.source.map { " (\($0))" } ?? ""
+            notify("Approve a connection to Claude Bridge?", "“\(r.title ?? "Untitled")”\(from) wants to connect. Open the Claude Bridge menu to approve or deny it.")
         }
         notifiedPairings = Set(requests.map(\.id))
     }
@@ -434,12 +448,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             line("Plugin port \(s.port ?? 47615) is held by \(holder)", image: warn, to: menu)
         }
         if let lastExit { line(lastExit, image: warn, to: menu) }
-        if let latest = status?.latestPluginVersion {
-            let old = Set((status?.documents ?? []).compactMap(\.pluginVersion).filter { isOlder($0, than: latest) })
-            for v in old.sorted() {
-                line("Editor plugin \(v) is out of date", subtitle: "Update it to \(latest) in the OnlyOffice Plugin Manager",
-                     image: warn, to: menu)
-            }
+        // Same MAJOR.MINOR line as the server: compatible, patch differences are fine.
+        let outdated = (status?.documents ?? []).filter { $0.pluginOutdated == true }
+        for v in Set(outdated.compactMap(\.pluginVersion)).sorted() {
+            line("Editor plugin \(v) is out of date",
+                 subtitle: "Update the Firefox extension or the Desktop plugin to \(status?.version ?? "the latest version")",
+                 image: warn, to: menu)
         }
         if setup == .stdio {
             let item = action("Claude Code uses the old stdio setup…", #selector(switchClicked), to: menu)
@@ -453,8 +467,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             menu.addItem(.separator())
             header("Connection requests (\(requests.count))", to: menu)
             for r in requests {
-                let host = r.origin.flatMap { URL(string: $0)?.host } ?? r.origin ?? "unknown origin"
-                let item = NSMenuItem(title: "“\(r.title ?? "Untitled")” · \(host)", action: nil, keyEquivalent: "")
+                let from = r.source ?? r.origin ?? "unknown origin"
+                let item = NSMenuItem(title: "“\(r.title ?? "Untitled")” · \(from)", action: nil, keyEquivalent: "")
                 item.image = symbol("globe")
                 let sub = NSMenu()
                 action("Approve", #selector(approveClicked(_:)), symbol: "checkmark", to: sub).representedObject = r.id
@@ -473,8 +487,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             }
             for d in docs {
                 let name = ["word": "doc.text", "cell": "tablecells", "slide": "rectangle.on.rectangle"][d.editor] ?? "doc"
-                line(d.title, image: symbol(name), to: menu)
+                line(d.title, subtitle: d.source, image: symbol(name), to: menu)
             }
+        }
+
+        // Authorized editors
+        if let auth = status?.authorized {
+            let sub = NSMenu()
+            if auth.isEmpty { line("None yet: the first connection asks for approval", color: .secondaryLabelColor, to: sub) }
+            for a in auth {
+                let item = NSMenuItem(title: a.label, action: nil, keyEquivalent: "")
+                item.image = symbol(kindSymbol(a.kind))
+                let one = NSMenu()
+                line(authorizationDates(a), color: .secondaryLabelColor, to: one)
+                action("Revoke…", #selector(revokeClicked(_:)), symbol: "xmark.circle", to: one).representedObject = a
+                item.submenu = one
+                sub.addItem(item)
+            }
+            menu.addItem(.separator())
+            let item = NSMenuItem(title: "Authorized (\(auth.count))", action: nil, keyEquivalent: "")
+            item.image = symbol("checkmark.shield")
+            item.submenu = sub
+            menu.addItem(item)
         }
 
         menu.addItem(.separator())
@@ -529,6 +563,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     @objc private func copySetup() {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(setupCommand, forType: .string)
+    }
+
+    private func kindSymbol(_ kind: String?) -> String {
+        ["desktop": "desktopcomputer", "firefox": "puzzlepiece.extension", "manual": "key"][kind ?? ""] ?? "globe"
+    }
+
+    @objc private func revokeClicked(_ sender: NSMenuItem) {
+        guard let a = sender.representedObject as? ServerStatus.Authorization else { return }
+        let alert = NSAlert()
+        alert.messageText = "Revoke “\(a.label)”?"
+        alert.informativeText = "Its open documents disconnect from Claude. It will have to be approved again to reconnect."
+        alert.addButton(withTitle: "Revoke")
+        alert.addButton(withTitle: "Cancel")
+        alert.buttons.first?.hasDestructiveAction = true
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        Task {
+            let result = await request("/devices/revoke", method: "POST", body: ["key": a.key])
+            if result?.1 != 200 { showError("Could not revoke “\(a.label)”: it may have been revoked already.") }
+            await refresh()
+        }
     }
 
     @objc private func approveClicked(_ sender: NSMenuItem) { decide(sender, allow: true) }

@@ -30,7 +30,7 @@ One server runs on your computer and serves every Claude session. On macOS:
   macos-app/build.sh install    # builds and copies "Claude-Bridge-for-OnlyOffice.app" to ~/Applications
   ```
 
-  It bundles the server (rebuild it after updating the server) and shows its state: connected documents, Claude sessions active in the last 30 minutes, and warnings (plugin port taken, editor plugin out of date, Claude Code still set up for the old stdio server). From the menu you can also approve or deny a browser's connection request (a notification tells you when one arrives), connect Claude Code (**Claude Code → Connect over HTTP…** rewrites `~/.claude.json` and keeps a backup next to it), copy the setup command, open the config folder, restart or stop the server and open the log.
+  It bundles the server (rebuild it after updating the server) and shows its state: connected documents and where each one connects from (`OnlyOffice Desktop`, `Firefox extension · kdrive.infomaniak.com`), Claude sessions active in the last 30 minutes, and warnings (plugin port taken, editor plugin out of date, Claude Code still set up for the old stdio server). From the menu you can also approve or deny a connection request (a notification tells you when one arrives), list the editors you authorized under **Authorized** and revoke one (its documents disconnect and it has to be approved again), connect Claude Code (**Claude Code → Connect over HTTP…** rewrites `~/.claude.json` and keeps a backup next to it), copy the setup command, open the config folder, restart or stop the server and open the log.
 
 - **Login service** (launchd agent), always running:
 
@@ -46,8 +46,8 @@ The server:
 
 - owns the WebSocket on port 47615 that editor plugins connect to;
 - serves MCP over Streamable HTTP on `http://127.0.0.1:47616/mcp` (`CLAUDE_BRIDGE_MCP_PORT`). It only answers to `127.0.0.1` / `localhost` host names, refuses browser requests (any `Origin` header), and requires the bearer token stored in `~/.config/onlyoffice-claude-bridge/mcp-token`;
-- answers browser connection requests on `POST /pairing` with `{"id": <request id>, "allow": true|false}` (same bearer token), used by the menu bar app;
-- reports its state on `GET /status` (same bearer token): connected documents and their plugin version, pending connection requests, plugin port, and MCP sessions. `sessions` counts the sessions not closed by their client, including those of clients that exited without closing them; `activeSessions` counts those that sent a request in the last 30 minutes. Idle sessions are never dropped.
+- answers connection requests on `POST /pairing` with `{"id": <request id>, "allow": true|false}`, and revokes an authorization on `POST /devices/revoke` with `{"key": <key from /status>}` (same bearer token), both used by the menu bar app;
+- reports its state on `GET /status` (same bearer token): connected documents with their plugin version and source, pending connection requests, authorized editors, plugin port, and MCP sessions. `sessions` counts the sessions not closed by their client, including those of clients that exited without closing them; `activeSessions` counts those that sent a request in the last 30 minutes. Idle sessions are never dropped.
 
 When a document disconnects (plugin reload, network hiccup), tool calls wait a few seconds (`CLAUDE_BRIDGE_GRACE_MS`, default 6000) for it to come back before reporting that nothing is connected, and a reconnecting document keeps its id.
 
@@ -75,7 +75,7 @@ claude plugin install onlyoffice-bridge@onlyoffice-bridge
 
 ### 3. Get the plugin into the editor
 
-- **Online editors** (kDrive, Nextcloud, OnlyOffice Docs…), in Firefox: install the [Firefox extension](firefox-extension/README.md). It runs the plugin in every OnlyOffice editor without the Plugin Manager or a plugin store, and holds the plugin's connection to `127.0.0.1` itself, which browsers block from inside the editor (Local Network Access).
+- **Online editors** (kDrive, Nextcloud, OnlyOffice Docs…), in Firefox: install the [Firefox extension](firefox-extension/README.md). It runs the plugin in OnlyOffice editors without the Plugin Manager or a plugin store, only on the sites you allow (click its toolbar button on an editor, then **Allow Claude Bridge on this site**), and holds the plugin's connection to `127.0.0.1` itself, which browsers block from inside the editor (Local Network Access).
 - **ONLYOFFICE Desktop Editors**: build the package and install it with **Plugins → Plugin Manager → Install plugin manually**:
 
   ```bash
@@ -90,7 +90,7 @@ How it works: `index.html` / `plugin.js` is the background variation (`"type": "
 
 ### 4. Approve the first connection
 
-The first time a browser (or the Desktop app) connects, the server asks you to approve it: in the menu bar app, or in a dialog on your computer (macOS: AppleScript, Windows: PowerShell, Linux: `zenity` or `kdialog`). Where no dialog can be shown, Claude asks you in the conversation (`list_connection_requests` / `approve_connection`). The plugin then receives its own token and reconnects silently afterwards. Approved browsers are listed in `~/.config/onlyoffice-claude-bridge/devices.json` (hashed tokens) and can be revoked with the `manage_paired_browsers` tool. A manual token (`~/.config/onlyoffice-claude-bridge/token`) can still be pasted under **Advanced** in the panel.
+The first time a browser (or the Desktop app) connects, the server asks you to approve it: in the menu bar app, or in a dialog on your computer (macOS: AppleScript, Windows: PowerShell, Linux: `zenity` or `kdialog`). Where no dialog can be shown, Claude asks you in the conversation (`list_connection_requests` / `approve_connection`). The plugin then receives its own token and reconnects silently afterwards. Approved editors are listed in `~/.config/onlyoffice-claude-bridge/devices.json` (hashed tokens) and can be revoked from the menu bar app (**Authorized**) or with the `manage_paired_browsers` tool. A manual token (`~/.config/onlyoffice-claude-bridge/token`) can still be pasted under **Advanced** in the panel.
 
 ## Development
 
@@ -100,7 +100,19 @@ npm start -- --http   # run from the sources
 npm run build         # rebuild dist/server.mjs (commit it: the menu bar app and the service run the bundle)
 ```
 
-After changing the editor plugin, raise its version in `editor-plugin/config.json` (and in `LATEST_PLUGIN_VERSION`, `mcp-server/src/bridge.mjs`), then rebuild the Desktop package and the Firefox extension.
+### Versions
+
+Every part (server, editor plugin, Firefox extension, menu bar app, Claude plugin) carries the same version, `MAJOR.MINOR.PATCH`, kept in `VERSION`. Parts on the same `MAJOR.MINOR` line work together: a `PATCH` release (0.8.1) only fixes things, so a 0.8.0 plugin or extension keeps working with a 0.8.1 server without any warning. An editor plugin from an older line (0.7.x with a 0.8.x server) still connects, but the menu bar app suggests updating it.
+
+To release a version, set it everywhere, then rebuild:
+
+```bash
+scripts/set-version.sh 0.8.1       # VERSION, package.json/-lock, server, plugin, extension, Claude plugin
+scripts/set-version.sh --check     # verify that every part agrees
+(cd mcp-server && npm run build) && editor-plugin/build.sh && firefox-extension/build.sh && macos-app/build.sh install
+```
+
+The plugin's version must stay at least that of any copy installed earlier from a plugin store, or the editor keeps the older copy.
 
 ## Tools
 

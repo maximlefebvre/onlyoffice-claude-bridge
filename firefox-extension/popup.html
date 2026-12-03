@@ -12,10 +12,22 @@
     #log { margin: 0; padding: 8px 10px; max-height: 420px; overflow: auto; white-space: pre-wrap; word-break: break-word;
            font: 11px/1.45 ui-monospace, Menlo, monospace; }
     .error { color: #c62828; } .warn { color: #b26a00; }
+    #sites { padding: 8px 10px; border-bottom: 1px solid #8884; }
+    #sites p { margin: 0 0 6px; }
+    #sites ul { margin: 0; padding: 0; list-style: none; }
+    #sites li { display: flex; align-items: center; gap: 8px; padding: 2px 0; }
+    #sites li span { flex: 1; font-family: ui-monospace, Menlo, monospace; font-size: 11px; }
+    .muted { opacity: .65; }
   </style>
 </head>
 <body>
-  <header><strong>Claude Bridge: plugin log</strong><button id="copy">Copy</button><button id="clear">Clear</button></header>
+  <section id="sites">
+    <p id="here">…</p>
+    <button id="allow" hidden>Allow Claude Bridge on this site</button>
+    <p><strong>Allowed sites</strong></p>
+    <ul id="allowed"></ul>
+  </section>
+  <header><strong>Plugin log</strong><button id="copy">Copy</button><button id="clear">Clear</button></header>
   <pre id="log">Loading…</pre>
   <script src="popup.js"></script>
 </body>

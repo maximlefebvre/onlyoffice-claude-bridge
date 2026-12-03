@@ -50,7 +50,8 @@ function readJson(req) {
 // unconnected McpServer; each MCP session gets its own, all sharing one bridge.
 // `getStatus()` feeds GET /status (bearer token required), used by the menu bar app.
 // `decidePairing(id, allow)` backs POST /pairing {id, allow} (same token), with which
-// the menu bar app approves or denies a browser's connection request.
+// the menu bar app approves or denies a browser's connection request, and
+// `revokeDevice(key)` backs POST /devices/revoke {key}, which removes an authorization.
 //
 // A session stays in `sessions` until its client closes it, which a client that
 // exits abruptly never does: the open count keeps growing. The status therefore
@@ -58,7 +59,7 @@ function readJson(req) {
 // ACTIVE_WINDOW_MS. Nothing is ever expired, so an idle client keeps its session.
 const ACTIVE_WINDOW_MS = 30 * 60 * 1000;
 
-export function startHttpServer({ port, token, version, makeServer, getStatus, decidePairing }) {
+export function startHttpServer({ port, token, version, makeServer, getStatus, decidePairing, revokeDevice }) {
   const host = '127.0.0.1';
   const allowedHosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   const sessions = new Map(); // MCP session id -> transport
@@ -84,7 +85,7 @@ export function startHttpServer({ port, token, version, makeServer, getStatus, d
       if (path === '/health' && req.method === 'GET') {
         return sendJson(res, 200, { name: SERVER_NAME, version, sessions: sessions.size });
       }
-      if (path !== '/mcp' && path !== '/status' && path !== '/pairing') return sendJson(res, 404, { error: 'Not found' });
+      if (path !== '/mcp' && path !== '/status' && path !== '/pairing' && path !== '/devices/revoke') return sendJson(res, 404, { error: 'Not found' });
 
       const auth = String(req.headers.authorization || '');
       if (!auth.startsWith('Bearer ') || !sameSecret(auth.slice(7), token)) {
@@ -108,6 +109,14 @@ export function startHttpServer({ port, token, version, makeServer, getStatus, d
         }
         if (!decidePairing || !decidePairing(id, allow)) return sendJson(res, 404, { error: `No pending request #${id}` });
         log(`pairing request #${id} ${allow ? 'approved' : 'denied'} from the menu bar app`);
+        return sendJson(res, 200, { ok: true });
+      }
+
+      if (path === '/devices/revoke') {
+        if (req.method !== 'POST') return sendJson(res, 405, { error: 'Method not allowed' });
+        const { key } = (await readJson(req)) || {};
+        if (typeof key !== 'string' || !key) return sendJson(res, 400, { error: 'Expected {"key": <string>}' });
+        if (!revokeDevice || !revokeDevice(key)) return sendJson(res, 404, { error: 'No such authorization' });
         return sendJson(res, 200, { ok: true });
       }
 

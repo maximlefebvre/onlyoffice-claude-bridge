@@ -28,7 +28,7 @@ import { wordTools } from './tools/word.mjs';
 import { cellTools } from './tools/cell.mjs';
 import { slideTools } from './tools/slide.mjs';
 
-const VERSION = '0.7.0';
+const VERSION = '0.8.0';
 const port = parseInt(process.env.CLAUDE_BRIDGE_PORT || '47615', 10);
 const mcpPort = parseInt(process.env.CLAUDE_BRIDGE_MCP_PORT || '47616', 10);
 const allowedOrigins = (process.env.CLAUDE_BRIDGE_ALLOWED_ORIGINS || '')
@@ -115,5 +115,6 @@ await startHttpServer({
   makeServer: () => makeServer(bridge),
   getStatus: () => bridge.status(),
   decidePairing: (id, allow) => bridge.decidePairing(id, allow),
+  revokeDevice: (key) => bridge.revokeDevice(key),
 });
 console.error(`[claude-bridge] server ${VERSION} ready`);

@@ -11,7 +11,8 @@
  *   plugin -> server : { type: "hello", token?, info }
  *   server -> plugin : { type: "pending" }             (unknown browser: the user is asked to approve)
  *   server -> plugin : { type: "welcome", token? }     (token: issued on first approval, stored here)
- *   server closes with 4003 when the user denies the connection.
+ *   server closes with 4003 when the user denies the connection, and with 4004
+ *   when the user revokes its authorization (the plugin then forgets its token).
  *   server -> plugin : { id, method, params }
  *   plugin -> server : { id, result } | { id, error }
  *
@@ -30,7 +31,7 @@
 (function (window) {
   'use strict';
 
-  var PLUGIN_VERSION = '0.6.0';
+  var PLUGIN_VERSION = '0.8.0';
   var STORAGE_KEY = 'claude-bridge-settings';
   var ICONS = 'resources/%theme-type%(light|dark)/icon%scale%(default).svg';
 
@@ -164,9 +165,16 @@
 
   // ---------- Document info ----------
 
+  // Host name of the editor page this plugin runs in (for example the document
+  // server of kDrive), shown by the menu bar app. None in Desktop Editors.
+  function editorHost() {
+    try { return (document.referrer && new URL(document.referrer).host) || null; } catch (e) { return null; }
+  }
+
   function docInfo() {
     var info = (window.Asc && window.Asc.plugin && window.Asc.plugin.info) || {};
     return {
+      editorHost: editorHost(),
       editorType: info.editorType || null,
       documentId: info.documentId || null,
       documentTitle: info.documentTitle || null,
@@ -343,6 +351,15 @@
         wantConnected = false;
         setStatus('off', 'Connection denied');
         log('The connection was denied on your computer. Click Connect to ask again.');
+        return;
+      }
+      if (ev.code === 4004) {
+        // The authorization was revoked from the menu bar app: forget the token.
+        wantConnected = false;
+        settings.token = '';
+        saveSettings();
+        setStatus('off', 'Access revoked');
+        log('Access was revoked on your computer. Click Connect to ask again.');
         return;
       }
       if (welcomed) log('Disconnected from Claude: reconnecting…');

@@ -42,7 +42,7 @@ export const commonTools = [
   {
     name: 'manage_paired_browsers',
     title: 'List or revoke paired browsers',
-    description: 'List the browsers allowed to connect (each approval pairs one browser profile), or revoke one so it must be approved again.',
+    description: 'List the editors allowed to connect (OnlyOffice Desktop, the Firefox extension; each approval authorizes one), or revoke one: its documents disconnect and it must be approved again.',
     schema: {
       revoke: z.number().int().optional().describe('Id of the pairing to revoke.'),
     },
@@ -50,8 +50,8 @@ export const commonTools = [
     destructive: true,
     run: (b, _c, a) => {
       if (a.revoke !== undefined) {
-        const removed = b.devices.remove(a.revoke);
-        if (!removed) throw new Error(`No pairing #${a.revoke}`);
+        const d = b.devices.list().find((x) => x.id === a.revoke);
+        if (!d || !b.revokeDevice(d.key)) throw new Error(`No pairing #${a.revoke}`);
         return { revoked: a.revoke };
       }
       return b.devices.list();

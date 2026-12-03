@@ -12,10 +12,37 @@ import { join } from 'node:path';
 const log = (...args) => console.error('[claude-bridge]', ...args); // stdout is reserved for MCP
 
 export const MIN_PLUGIN_VERSION = '0.2.0';
-// Version of the editor plugin published with this server (keep in step with
-// editor-plugin/config.json). The menu bar app warns
-// when a connected document runs an older plugin.
-export const LATEST_PLUGIN_VERSION = '0.6.0';
+
+// Versions are MAJOR.MINOR.PATCH, one for every part of the project (see
+// scripts/set-version.sh). Parts on the same MAJOR.MINOR line work together;
+// PATCH releases only fix things. A plugin from an older line still works
+// (down to MIN_PLUGIN_VERSION) but the menu bar app suggests updating it.
+function versionParts(v) { return String(v || '0').split('.').map((n) => parseInt(n, 10) || 0); }
+export function isOlderLine(version, than) {
+  const [a, b] = [versionParts(version), versionParts(than)];
+  return a[0] !== b[0] ? a[0] < b[0] : a[1] < b[1];
+}
+
+// Where a connection comes from, from its handshake: "desktop" (ONLYOFFICE
+// Desktop Editors), "firefox" (the Firefox extension) or "web" (an origin
+// allowed with CLAUDE_BRIDGE_ALLOWED_ORIGINS).
+export function sourceKind(origin, userAgent) {
+  if (isDesktopEditor(origin, userAgent)) return 'desktop';
+  if (isFirefoxExtension(origin)) return 'firefox';
+  return 'web';
+}
+
+// Readable name of an authorization, for the menu bar app and the tools.
+export function sourceLabel(kind, host) {
+  const name = { desktop: 'OnlyOffice Desktop', firefox: 'Firefox extension', web: 'Browser', manual: 'Manual token' }[kind] || 'Browser';
+  return host ? `${name} · ${host}` : name;
+}
+
+// Host name reported by the plugin (the editor page's), kept only if it looks like one.
+function cleanHost(h) {
+  const s = String(h || '').toLowerCase();
+  return /^[a-z0-9.-]{1,253}(:\d{1,5})?$/.test(s) ? s : null;
+}
 
 // ONLYOFFICE Desktop Editors load locally installed plugins from files, so the
 // WebSocket handshake carries a non-web origin ("file://" or "null"). Accept those only from the Desktop app's own browser
@@ -59,30 +86,57 @@ export function loadToken(name = 'token') {
 
 // Tokens handed out to plugins after the user approved them ("paired devices").
 // Only SHA-256 hashes are stored.
+// Each entry: { hash, kind, host, label, created, lastSeen }. `key` (the start
+// of the hash) identifies an entry for the menu bar app.
 class DeviceStore {
   constructor() {
     this.file = join(CONFIG_DIR, 'devices.json');
     try { this.devices = JSON.parse(readFileSync(this.file, 'utf8')); } catch { this.devices = []; }
+    // Entries from before 0.8.0 only have a label starting with the origin.
+    let changed = false;
+    for (const d of this.devices) {
+      if (d.kind) continue;
+      const l = String(d.label || '');
+      d.kind = /^(file:|null)/.test(l) ? 'desktop' : /^moz-extension:/.test(l) ? 'firefox' : 'web';
+      d.host = null;
+      d.label = sourceLabel(d.kind, null);
+      changed = true;
+    }
+    if (changed) this.#save();
   }
   static hash(token) { return createHash('sha256').update(String(token)).digest('hex'); }
-  has(token) {
-    if (!token) return false;
+  static key(d) { return d.hash.slice(0, 12); }
+  // The entry for this token (and records its use), or null.
+  find(token, host) {
+    if (!token) return null;
     const h = DeviceStore.hash(token);
     const d = this.devices.find((x) => x.hash === h);
-    if (d) { d.lastSeen = new Date().toISOString(); this.#save(); }
-    return !!d;
+    if (!d) return null;
+    d.lastSeen = new Date().toISOString();
+    if (host && !d.host) { d.host = host; d.label = sourceLabel(d.kind, host); }
+    this.#save();
+    return d;
   }
-  add(label) {
+  add(kind, host) {
     const token = randomBytes(24).toString('base64url');
-    this.devices.push({ hash: DeviceStore.hash(token), label, created: new Date().toISOString() });
+    const now = new Date().toISOString();
+    this.devices.push({ hash: DeviceStore.hash(token), kind, host, label: sourceLabel(kind, host), created: now, lastSeen: now });
     this.#save();
     return token;
   }
-  list() { return this.devices.map(({ label, created, lastSeen }, i) => ({ id: i + 1, label, created, lastSeen })); }
+  list() {
+    return this.devices.map((d, i) => ({
+      id: i + 1, key: DeviceStore.key(d), kind: d.kind, host: d.host || null, label: d.label, created: d.created, lastSeen: d.lastSeen || null,
+    }));
+  }
   remove(id) {
     const [d] = this.devices.splice(id - 1, 1);
     this.#save();
     return d || null;
+  }
+  removeByKey(key) {
+    const i = this.devices.findIndex((d) => DeviceStore.key(d) === key);
+    return i < 0 ? null : this.remove(i + 1);
   }
   #save() {
     mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
@@ -288,8 +342,10 @@ export class Bridge {
           return;
         }
         if (msg.type !== 'hello') { ws.close(4001, 'expected hello'); return; }
-        const client = this.#makeClient(ws, origin, msg.info || {});
-        if (this.#sameToken(msg.token) || this.devices.has(msg.token)) {
+        const client = this.#makeClient(ws, origin, req.headers['user-agent'], msg.info || {});
+        const device = this.#sameToken(msg.token) ? null : this.devices.find(msg.token, client.host);
+        if (device || this.#sameToken(msg.token)) {
+          client.deviceHash = device ? device.hash : 'manual';
           this.#accept(client);
         } else {
           this.#requestPairing(client);
@@ -324,11 +380,14 @@ export class Bridge {
     });
   }
 
-  #makeClient(ws, origin, info) {
+  #makeClient(ws, origin, userAgent, info) {
     return {
       id: null,
       ws,
       origin,
+      kind: sourceKind(origin, userAgent),
+      host: cleanHost(info.editorHost),
+      deviceHash: null,
       editor: info.editorType || null,
       title: info.documentTitle || null,
       documentId: info.documentId || null,
@@ -404,7 +463,8 @@ export class Bridge {
       try { ws.close(4003, 'denied'); } catch {}
       return;
     }
-    const token = this.devices.add(`${client.origin} — first used with “${client.title}”`);
+    const token = this.devices.add(client.kind, client.host);
+    client.deviceHash = this.devices.devices[this.devices.devices.length - 1].hash;
     log(`pairing request #${id} approved`);
     this.#accept(client, token);
   }
@@ -421,7 +481,20 @@ export class Bridge {
   listPairingRequests() {
     return [...this.pairing.entries()].map(([id, p]) => ({
       id, title: p.client.title, editor: p.client.editor, origin: p.client.origin,
+      source: sourceLabel(p.client.kind, p.client.host),
     }));
+  }
+
+  // Revokes an authorization (by key, see DeviceStore) and closes its open
+  // connections: their plugins reconnect and have to be approved again.
+  revokeDevice(key) {
+    const d = this.devices.removeByKey(key);
+    if (!d) return false;
+    for (const c of this.clients.values()) {
+      if (c.deviceHash === d.hash) { try { c.ws.close(4004, 'revoked'); } catch {} }
+    }
+    log(`authorization revoked: ${d.label}`);
+    return true;
   }
 
   // Snapshot for the menu bar app: no waiting, never throws.
@@ -433,9 +506,12 @@ export class Bridge {
       portHolder: this.listenError ? (h ? { pid: h.pid || null, bridge: !!h.bridge, version: h.version || null } : {}) : null,
       documents: [...this.clients.values()].map((c) => ({
         id: c.id, title: c.title, editor: c.editor, pluginVersion: c.pluginVersion || null,
+        pluginOutdated: isOlderLine(c.pluginVersion, this.version),
+        source: sourceLabel(c.kind, c.host),
       })),
-      latestPluginVersion: LATEST_PLUGIN_VERSION,
+      latestPluginVersion: this.version,
       pairingRequests: this.listPairingRequests(),
+      authorized: this.devices.list().map(({ key, kind, host, label, created, lastSeen }) => ({ key, kind, host, label, created, lastSeen })),
     };
   }
 
