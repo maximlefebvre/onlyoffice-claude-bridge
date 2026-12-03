@@ -1,19 +1,12 @@
-// Shared server mode.
+// MCP over Streamable HTTP on 127.0.0.1.
 //
-// One long-running process (started with --http, usually by a launchd agent)
-// owns the WebSocket the editor plugins connect to, and serves MCP over
-// Streamable HTTP on 127.0.0.1 so that every Claude session uses the same
-// documents instead of fighting over the WebSocket port.
-//
-// Sessions launched with the usual stdio command detect the shared server and
-// relay their MCP messages to it (runProxy), so existing configurations keep
-// working unchanged.
+// The server is one long-running process (the menu bar app or a login service)
+// that owns the WebSocket the editor plugins connect to. Every Claude session
+// connects to it over HTTP and uses the same documents.
 
 import { createServer } from 'node:http';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 
 const log = (...args) => console.error('[claude-bridge]', ...args);
@@ -154,126 +147,4 @@ export function startHttpServer({ port, token, version, makeServer, getStatus, d
       resolve(server);
     });
   });
-}
-
-// True when a shared server answers on this port.
-export async function sharedServerUp(port, timeoutMs = 800) {
-  try {
-    const r = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(timeoutMs) });
-    if (!r.ok) return false;
-    const info = await r.json();
-    return info?.name === SERVER_NAME;
-  } catch {
-    return false;
-  }
-}
-
-// Relays MCP messages between this process's stdio (the Claude session) and
-// the shared server, without interpreting them. When the shared server
-// restarts (its MCP sessions are lost), the relay opens a new session by
-// replaying the session's initialize handshake, then resends the message, so
-// the Claude session does not notice.
-export async function runProxy({ port, token }) {
-  const url = new URL(`http://127.0.0.1:${port}/mcp`);
-  const local = new StdioServerTransport();
-  const REPLAY_ID = '__claude_bridge_reinitialize__';
-  let initRequest = null;  // the session's initialize request
-  let initializedNote = null; // and its "initialized" notification
-  let protocolVersion = null;
-  let upstream = null;
-  let reconnecting = null;
-  let closing = false;
-
-  const makeUpstream = () => {
-    const t = new StreamableHTTPClientTransport(url, {
-      requestInit: { headers: { Authorization: `Bearer ${token}` } },
-    });
-    t.onmessage = (msg) => {
-      if (msg?.id === REPLAY_ID) return; // answer to a replayed handshake: the session already has one
-      // Later requests must carry the negotiated protocol version.
-      if (initRequest && msg?.id === initRequest.id && msg.result?.protocolVersion) {
-        protocolVersion = msg.result.protocolVersion;
-        t.setProtocolVersion(protocolVersion);
-      }
-      local.send(msg).catch(() => {});
-    };
-    t.onerror = (err) => log('shared server:', err.message);
-    return t;
-  };
-
-  // Opens a new MCP session on the shared server. With `replay`, re-sends the
-  // session's handshake (after a restart of the shared server).
-  const connect = async ({ replay = true } = {}) => {
-    const old = upstream;
-    upstream = null;
-    if (old) old.terminateSession().catch(() => {}).finally(() => old.close().catch(() => {}));
-    const t = makeUpstream();
-    await t.start();
-    if (replay && initRequest) {
-      // The session id is read from the response headers, before send() resolves.
-      await t.send({ ...initRequest, id: REPLAY_ID });
-      if (protocolVersion) t.setProtocolVersion(protocolVersion);
-      if (initializedNote) await t.send(initializedNote);
-      log('reconnected to the shared server');
-    }
-    upstream = t;
-  };
-  const ensureConnected = () => {
-    if (upstream) return Promise.resolve();
-    reconnecting ||= connect().finally(() => { reconnecting = null; });
-    return reconnecting;
-  };
-  const sessionLost = (err) => /Unknown MCP session|\b404\b|No MCP session/i.test(String(err?.message || err));
-
-  const forward = async (msg) => {
-    if (msg?.method === 'initialize') {
-      // A client may initialize more than once over the same stdio (e.g. when it
-      // reconnects): each initialize gets a fresh session, since the shared
-      // server refuses a second one in the same session.
-      if (reconnecting) await reconnecting.catch(() => {});
-      reconnecting = connect({ replay: false }).finally(() => { reconnecting = null; });
-      await reconnecting;
-      await upstream.send(msg);
-      return;
-    }
-    await ensureConnected();
-    const t = upstream;
-    try {
-      await t.send(msg);
-    } catch (err) {
-      if (!initRequest || msg?.method === 'initialize' || !sessionLost(err)) throw err;
-      log('shared server lost this session (restarted?), reconnecting');
-      if (upstream === t) upstream = null;
-      await ensureConnected();
-      await upstream.send(msg);
-    }
-  };
-
-  const stop = () => {
-    if (closing) return;
-    closing = true;
-    const t = upstream;
-    // Ends the MCP session on the shared server (DELETE), then closes both sides.
-    (t ? t.terminateSession().catch(() => {}) : Promise.resolve())
-      .finally(() => Promise.allSettled([t?.close(), local.close()]))
-      .finally(() => process.exit(0));
-  };
-
-  local.onmessage = (msg) => {
-    if (msg?.method === 'initialize') initRequest = msg;
-    else if (msg?.method === 'notifications/initialized') initializedNote = msg;
-    forward(msg).catch((err) => {
-      if (sessionLost(err) || /fetch failed|ECONNREFUSED/i.test(String(err?.message))) upstream = null; // retry on the next message
-      // Answer the request ourselves so the session does not hang.
-      if (msg?.id !== undefined && msg.method) {
-        local.send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: `Shared OnlyOffice server unreachable: ${err.message}` } }).catch(() => {});
-      }
-    });
-  };
-  local.onclose = () => stop();
-  process.stdin.on('close', () => stop());
-
-  await connect();
-  await local.start();
-  log(`relaying this session to the shared server on port ${port}`);
 }

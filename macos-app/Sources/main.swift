@@ -43,7 +43,7 @@ struct ServerStatus: Decodable {
 // How Claude Code (~/.claude.json) reaches Claude Bridge.
 enum ClaudeSetup {
     case http      // talks to the shared server over HTTP
-    case stdio     // starts its own server.mjs process in every session
+    case stdio     // old setup: starts server.mjs over stdio, which 0.7.0 no longer supports
     case missing   // no Claude Bridge entry
     case unknown   // ~/.claude.json missing or unreadable
 }
@@ -284,7 +284,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             if let url = entry["url"] as? String, url.contains(":\(mcpPort)/mcp") { http = true; continue }
             let line = ([entry["command"] as? String ?? ""] + ((entry["args"] as? [String]) ?? [])).joined(separator: " ")
             if line.contains("server.mjs") && line.range(of: "onlyoffice|claude-bridge", options: [.regularExpression, .caseInsensitive]) != nil {
-                return .stdio // one stdio entry is enough to start a process per session
+                return .stdio // one old stdio entry is enough to need a fix
             }
         }
         return http ? .http : .missing
@@ -325,8 +325,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         let alert = NSAlert()
         alert.messageText = "Connect Claude Code over HTTP?"
         alert.informativeText = """
-            Claude Code sessions will use this shared server directly instead of starting their own \
-            server process. This rewrites ~/.claude.json and keeps a copy as ~/.claude.json.claude-bridge-backup.
+            Claude Code sessions will use this server over HTTP. The old stdio setup no longer works. This rewrites ~/.claude.json and keeps a copy as ~/.claude.json.claude-bridge-backup.
 
             Sessions already open keep their current setup until they restart.
             """
@@ -443,7 +442,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             }
         }
         if setup == .stdio {
-            let item = action("Claude Code starts a server per session…", #selector(switchClicked), to: menu)
+            let item = action("Claude Code uses the old stdio setup…", #selector(switchClicked), to: menu)
             item.image = warn
             item.toolTip = "Connect Claude Code to this shared server over HTTP instead"
         }
@@ -484,7 +483,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         let claude = NSMenu()
         switch setup {
         case .http: line("Connected over HTTP", image: symbol("checkmark.circle", color: .systemGreen), to: claude)
-        case .stdio: line("Starts a server per session (stdio)", image: warn, to: claude)
+        case .stdio: line("Old stdio setup (no longer works)", image: warn, to: claude)
         case .missing: line("Not set up for Claude Bridge", to: claude)
         case .unknown: line("~/.claude.json not found", to: claude)
         }

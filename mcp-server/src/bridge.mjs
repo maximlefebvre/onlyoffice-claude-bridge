@@ -13,13 +13,12 @@ const log = (...args) => console.error('[claude-bridge]', ...args); // stdout is
 
 export const MIN_PLUGIN_VERSION = '0.2.0';
 // Version of the editor plugin published with this server (keep in step with
-// docs/sdkjs-plugins/content/claude-bridge/config.json). The menu bar app warns
+// editor-plugin/config.json). The menu bar app warns
 // when a connected document runs an older plugin.
-export const LATEST_PLUGIN_VERSION = '0.5.0';
+export const LATEST_PLUGIN_VERSION = '0.6.0';
 
 // ONLYOFFICE Desktop Editors load locally installed plugins from files, so the
-// WebSocket handshake carries a non-web origin ("file://" or "null") instead of
-// the GitHub Pages one. Accept those only from the Desktop app's own browser
+// WebSocket handshake carries a non-web origin ("file://" or "null"). Accept those only from the Desktop app's own browser
 // engine (its user agent contains "AscDesktopEditor"): a web page cannot change
 // the user agent of a WebSocket handshake, and a new browser still has to be
 // approved by the user before it gets a token.
@@ -27,6 +26,14 @@ export function isDesktopEditor(origin, userAgent) {
   if (!/AscDesktopEditor/i.test(userAgent || '')) return false;
   const o = String(origin || 'null').toLowerCase();
   return o === 'null' || o.startsWith('file:');
+}
+
+// The Firefox extension runs the plugin from its own files, so the handshake
+// carries the extension's origin ("moz-extension://<per-install id>"), which no
+// web page can send. Accept it: a new browser still
+// has to be approved by the user before it gets a token.
+export function isFirefoxExtension(origin) {
+  return /^moz-extension:\/\/[0-9a-f-]+$/i.test(String(origin || ''));
 }
 
 function isCompatible(version) {
@@ -180,8 +187,8 @@ export class Bridge {
     this.#listen();
   }
 
-  // Binds the port. When it is taken (usually by the server of another Claude
-  // session), keeps retrying so this session takes over as soon as it is free.
+  // Binds the port. When it is taken (usually by another Claude Bridge server
+  // still running), keeps retrying so this one takes over as soon as it is free.
   #listen() {
     const wss = new WebSocketServer({
       host: this.host,
@@ -189,7 +196,7 @@ export class Bridge {
       verifyClient: ({ origin, req }, done) => {
         const ua = req.headers['user-agent'] || '';
         const ok = this.allowedOrigins.includes('*') || this.allowedOrigins.includes(origin)
-          || isDesktopEditor(origin, ua);
+          || isDesktopEditor(origin, ua) || isFirefoxExtension(origin);
         if (!ok) log(`connection refused, origin not allowed: ${origin} (user agent: ${ua})`);
         done(ok, 403, 'Origin not allowed');
       },
@@ -244,10 +251,10 @@ export class Bridge {
     if (h && h.bridge) {
       return `Port ${this.port} is held by another Claude Bridge server`
         + `${h.pid ? ` (pid ${h.pid}` : ' ('}${h.version ? `${h.pid ? ', ' : ''}version ${h.version}` : ''})`
-        + ', most likely started by another Claude session. OnlyOffice documents connect to that session only.'
-        + ' Close the other session (or stop that process): this session takes over the port automatically within a few seconds.';
+        + '. Only one Claude Bridge server should run: stop that process (or quit the other copy of the menu bar app).'
+        + ' This one takes over the port automatically within a few seconds.';
     }
-    return `Port ${this.port} is used by another program, so OnlyOffice documents cannot connect to this session.`
+    return `Port ${this.port} is used by another program, so OnlyOffice documents cannot connect to this server.`
       + ' Free the port or set CLAUDE_BRIDGE_PORT (and the same port under Advanced in the plugin panel).';
   }
 
@@ -334,7 +341,7 @@ export class Bridge {
   #accept(client, newToken) {
     const { ws } = client;
     if (ws.readyState !== ws.OPEN) return;
-    // A document that reconnects (plugin reload, server restart of the relay…)
+    // A document that reconnects (plugin reload, network hiccup…)
     // keeps its previous id, unless that id is still in use: several plugins
     // may share a document id (e.g. the same file open twice), and they are
     // told apart by connection id.

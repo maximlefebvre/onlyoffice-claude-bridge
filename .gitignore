@@ -1,3 +1,7 @@
 node_modules/
 .DS_Store
 macos-app/build/
+firefox-extension/dist/
+firefox-extension/plugin/
+firefox-extension/plugin-config.js
+editor-plugin/dist/

@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Claude Bridge</title>
+  <style>
+    body { margin: 0; width: 460px; font: 12px/1.4 system-ui, -apple-system, sans-serif; color: #1f1e1c; background: #faf9f7; }
+    @media (prefers-color-scheme: dark) { body { color: #eeece8; background: #1c1b19; } }
+    header { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid #8884; }
+    header strong { flex: 1; }
+    button { font: inherit; }
+    #log { margin: 0; padding: 8px 10px; max-height: 420px; overflow: auto; white-space: pre-wrap; word-break: break-word;
+           font: 11px/1.45 ui-monospace, Menlo, monospace; }
+    .error { color: #c62828; } .warn { color: #b26a00; }
+  </style>
+</head>
+<body>
+  <header><strong>Claude Bridge: plugin log</strong><button id="copy">Copy</button><button id="clear">Clear</button></header>
+  <pre id="log">Loading…</pre>
+  <script src="popup.js"></script>
+</body>
+</html>

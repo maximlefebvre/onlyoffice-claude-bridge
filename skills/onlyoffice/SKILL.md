@@ -19,10 +19,10 @@ For large rewrites of a text document, offer `word_set_track_changes` first so t
 
 ## When nothing is connected
 
-- **No document listed:** ask the user to open the document and check that Claude Bridge is on under **Plugins → Background plugins**. It connects on its own; its panel (**Claude** tab → **Claude Bridge**) shows a green dot once connected. The panel does not need to stay visible.
+- **No document listed:** ask the user to open the document and check that Claude Bridge is on under **Plugins → Background plugins**. In an online editor (kDrive, Nextcloud…), the Claude Bridge Firefox extension must be installed; in ONLYOFFICE Desktop Editors, the plugin itself. It connects on its own; its panel (**Claude** tab → **Claude Bridge**) shows a green dot once connected. The panel does not need to stay visible.
 - **Panel stuck on "Waiting for approval":** the first connection from a browser must be approved. On macOS, Windows and Linux desktops a dialog appears. Without a dialog, call `list_connection_requests`, ask the user whether to allow it, and call `approve_connection` **only with their explicit answer**.
-- **Panel says the server is unreachable in Firefox:** see the install guide at https://maximlefebvre.github.io/onlyoffice-claude-bridge/install.html.
-- **Error "port … is held by another Claude Bridge server":** another Claude session owns the connection. Only one session at a time can serve it; when the user closes the other one, this session takes over the port automatically within a few seconds.
+- **Panel says the server is unreachable:** the Claude Bridge server is not running on the user's computer: ask them to start the menu bar app (macOS) or the login service.
+- **Error "port … is held by another Claude Bridge server" (or another program):** only one server should run. Ask the user to stop the other one; the running server takes over the port within a few seconds.
 
 ## run_script essentials
 
